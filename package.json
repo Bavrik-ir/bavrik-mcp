@@ -1,0 +1,26 @@
+{
+  "name": "bavrik-mcp",
+  "version": "0.1.0",
+  "description": "MCP stdio bridge for Bavrik Cloud PaaS",
+  "type": "module",
+  "bin": {
+    "bavrik-mcp": "bin/bavrik-mcp.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test",
+    "lint": "node --check bin/bavrik-mcp.mjs && node --check src/bridge.mjs && node --check src/config.mjs && node --check tests/mcp.test.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    ".github/assets/"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Bavrik-ir/bavrik-mcp.git"
+  }
+}

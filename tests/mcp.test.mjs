@@ -51,9 +51,12 @@ after(() => new Promise(resolve => server.close(resolve)));
 
 const rpc = (method, id, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params });
 
-async function stdio(args, messages, token = 'example') {
+/** Requests run concurrently, so replies are compared by ID, not by arrival. */
+const byId = (a, b) => String(a.id).localeCompare(String(b.id));
+
+async function stdio(args, messages, token = 'example', env = {}) {
   const child = spawn(process.execPath, [bin, ...args], {
-    env: { ...process.env, BAVRIK_API_URL: origin, BAVRIK_TOKEN: token },
+    env: { ...process.env, BAVRIK_API_URL: origin, BAVRIK_TOKEN: token, ...env },
   });
   let stdout = '';
   let stderr = '';
@@ -75,13 +78,14 @@ test('stdio forwards initialize, notifications and tools with auth and session h
   const { code, stdout, stderr } = await stdio(['--url', origin + '/mcp'], messages);
   assert.equal(code, 0, stderr);
   assert.equal(stderr, '');
-  const results = stdout.trim().split('\n').map(JSON.parse);
-  assert.deepEqual(results.map(result => result.id), [0, 'list', 3]);
+  const results = stdout.trim().split('\n').map(JSON.parse).sort(byId);
+  assert.deepEqual(results.map(result => result.id), [0, 3, 'list']);
   assert.equal(results[0].result.protocolVersion, '2025-03-26');
-  assert.equal(results[1].result.tools[0].name, 'projects_list');
-  assert.equal(results[2].result.content[0].text, 'done');
+  assert.equal(results[1].result.content[0].text, 'done');
+  assert.equal(results[2].result.tools[0].name, 'projects_list');
   const calls = seen.slice(start);
-  assert.deepEqual(calls.map(call => call.message), messages.map(JSON.parse));
+  assert.deepEqual(calls.slice(0, 2).map(call => call.message), messages.slice(0, 2).map(JSON.parse));
+  assert.deepEqual(calls.map(call => call.message).sort(byId), messages.map(JSON.parse).sort(byId));
   for (const call of calls) {
     assert.equal(call.url, '/mcp');
     assert.equal(call.method, 'POST');
@@ -106,7 +110,7 @@ test('missing token, invalid JSON and invalid requests return JSON-RPC errors', 
 test('preserves upstream RPC errors and converts HTTP failures and redirects', async () => {
   const { stdout, stderr } = await stdio([], [rpc('unknown', 0), rpc('bad', 1), rpc('redirect', 2)]);
   assert.equal(stderr, '');
-  assert.deepEqual(stdout.trim().split('\n').map(line => JSON.parse(line).error.code), [-32601, -32002, -32002]);
+  assert.deepEqual(stdout.trim().split('\n').map(JSON.parse).sort(byId).map(reply => reply.error.code), [-32601, -32002, -32002]);
   assert.ok(seen.every(call => call.url !== '/redirected'));
 });
 
@@ -119,7 +123,7 @@ test('times out an unresponsive request with the original ID', async () => {
 
 test('help and version work without credentials', async () => {
   assert.match((await stdio(['--help'], [], '')).stdout, /Usage: bavrik-mcp/);
-  assert.equal((await stdio(['--version'], [], '')).stdout.trim(), '0.1.0');
+  assert.equal((await stdio(['--version'], [], '')).stdout.trim(), '0.2.0');
 });
 
 test('invalid endpoint fails on stderr before handling requests', async () => {
@@ -127,4 +131,17 @@ test('invalid endpoint fails on stderr before handling requests', async () => {
   assert.equal(result.code, 1);
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /HTTPS/);
+});
+
+test('a slow call does not hold up other requests', async () => {
+  const { stdout } = await stdio([], [rpc('hang', 'slow'), rpc('tools/list', 'fast')], 'example', { BAVRIK_TIMEOUT_SECONDS: '1' });
+  const replies = stdout.trim().split('\n').map(JSON.parse);
+  assert.deepEqual(replies.map(reply => reply.id), ['fast', 'slow']);
+  assert.equal(replies[1].error.message, 'Bavrik request timed out.');
+});
+
+test('rejects an invalid timeout', async () => {
+  const result = await stdio([], [], 'example', { BAVRIK_TIMEOUT_SECONDS: '0' });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /BAVRIK_TIMEOUT_SECONDS/);
 });

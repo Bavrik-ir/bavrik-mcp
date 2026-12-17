@@ -5,7 +5,7 @@ const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, me
 /**
  * @param {{endpoint: URL, token?: string, timeout?: number, signal?: AbortSignal}} settings
  */
-export function createBridge({ endpoint, token, timeout = 30_000, signal }) {
+export function createBridge({ endpoint, token, timeout = 900_000, signal }) {
   let sessionId;
   let protocolVersion;
 
@@ -71,22 +71,42 @@ export function createBridge({ endpoint, token, timeout = 30_000, signal }) {
   };
 }
 
+/** `initialize` sets the session and notifications are ordered; every other request may run beside a slow one. */
+function isConcurrent(line) {
+  try {
+    const { id, method } = JSON.parse(line);
+    return id !== undefined && method !== 'initialize';
+  } catch {
+    return false;
+  }
+}
+
 export async function runBridge(settings, { input, output, diagnostics }) {
   const handle = createBridge(settings);
   const lines = createInterface({ input, crlfDelay: Infinity });
   const close = () => lines.close();
+  const running = new Set();
+  const respond = async line => {
+    const result = await handle(line, message => diagnostics.write('bavrik-mcp: ' + message + '\n'));
+    if (!result || settings.signal?.aborted) return;
+    await new Promise((resolve, reject) => {
+      output.write(JSON.stringify(result) + '\n', error => error ? reject(error) : resolve());
+    });
+  };
   settings.signal?.addEventListener('abort', close, { once: true });
   try {
     for await (const line of lines) {
       if (settings.signal?.aborted) break;
       if (!line.trim()) continue;
-      const result = await handle(line, message => diagnostics.write('bavrik-mcp: ' + message + '\n'));
-      if (result && !settings.signal?.aborted) {
-        await new Promise((resolve, reject) => {
-          output.write(JSON.stringify(result) + '\n', error => error ? reject(error) : resolve());
-        });
+      const task = respond(line);
+      if (!isConcurrent(line)) {
+        await task;
+        continue;
       }
+      running.add(task);
+      task.catch(close).finally(() => running.delete(task));
     }
+    await Promise.all(running);
   } finally {
     lines.close();
     settings.signal?.removeEventListener('abort', close);
